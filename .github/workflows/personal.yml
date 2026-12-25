@@ -91,7 +91,7 @@ jobs:
                  )}
                  {view === 'voice' && (
           diff --git a/apps/readest-app/src/app/reader/hooks/useBookShortcuts.ts b/apps/readest-app/src/app/reader/hooks/useBookShortcuts.ts
-          index 71b5a66..3affa77 100644
+          index 71b5a66..30ff361 100644
           --- a/apps/readest-app/src/app/reader/hooks/useBookShortcuts.ts
           +++ b/apps/readest-app/src/app/reader/hooks/useBookShortcuts.ts
           @@ -276,12 +276,30 @@ const useBookShortcuts = ({ sideBarBookKey, bookKeys }: UseBookShortcutsProps) =
@@ -104,7 +104,7 @@ jobs:
           +    const renderer = getView(sideBarBookKey)?.renderer;
           +    const config = getViewSettings(sideBarBookKey ?? '');
           +    if (key?.shiftKey && key.key === 'ArrowLeft' && renderer?.turnColumn &&
-          +        renderer.columnCount === 2 && !renderer.scrolled && !config?.paragraphMode?.enabled) {
+          +        (renderer.columnCount === 2 || renderer.canTurnColumn) && !renderer.scrolled && !config?.paragraphMode?.enabled) {
           +      const right = key.key === 'ArrowRight';
           +      void renderer.turnColumn(right !== !!config?.rtl ? 1 : -1);
           +      return;
@@ -119,7 +119,7 @@ jobs:
           +    const renderer = getView(sideBarBookKey)?.renderer;
           +    const config = getViewSettings(sideBarBookKey ?? '');
           +    if (key?.shiftKey && key.key === 'ArrowRight' && renderer?.turnColumn &&
-          +        renderer.columnCount === 2 && !renderer.scrolled && !config?.paragraphMode?.enabled) {
+          +        (renderer.columnCount === 2 || renderer.canTurnColumn) && !renderer.scrolled && !config?.paragraphMode?.enabled) {
           +      const right = key.key === 'ArrowRight';
           +      void renderer.turnColumn(right !== !!config?.rtl ? 1 : -1);
           +      return;
@@ -128,7 +128,7 @@ jobs:
                getView(sideBarBookKey)?.next(distance);
              };
           diff --git a/apps/readest-app/src/app/reader/hooks/usePagination.ts b/apps/readest-app/src/app/reader/hooks/usePagination.ts
-          index 45ee5d5..e6222ec 100644
+          index 45ee5d5..bca7057 100644
           --- a/apps/readest-app/src/app/reader/hooks/usePagination.ts
           +++ b/apps/readest-app/src/app/reader/hooks/usePagination.ts
           @@ -440,6 +440,12 @@ export const usePagination = (
@@ -136,7 +136,7 @@ jobs:
                      const reverse = !panning && useSettingsStore.getState().settings.reverseWheelPaging;
                      const deltaY = reverse ? -msg.data.deltaY : msg.data.deltaY;
           +          const renderer = viewRef.current?.renderer;
-          +          if (msg.data.shiftKey && renderer?.turnColumn && renderer.columnCount === 2) {
+          +          if (msg.data.shiftKey && renderer?.turnColumn && (renderer.columnCount === 2 || renderer.canTurnColumn)) {
           +            const delta = deltaY || (reverse ? -deltaX : deltaX);
           +            if (delta) void renderer.turnColumn(delta > 0 ? 1 : -1);
           +            return;
@@ -182,13 +182,14 @@ jobs:
              // cancels only link clicks), or one on a form control or its label in the
              // book, belongs to the book, e.g. a Go diagram's replay controls (#7769).
           diff --git a/apps/readest-app/src/types/view.ts b/apps/readest-app/src/types/view.ts
-          index f664540..0bc9cc9 100644
+          index f664540..009816a 100644
           --- a/apps/readest-app/src/types/view.ts
           +++ b/apps/readest-app/src/types/view.ts
-          @@ -48,6 +48,7 @@ export interface Renderer extends HTMLElement {
+          @@ -48,6 +48,8 @@ export interface Renderer extends HTMLElement {
                foreground: string;
                keepImages: boolean;
              };
+          +  canTurnColumn?: boolean;
           +  turnColumn?: (dir: -1 | 1) => Promise<void>;
              columnCount?: number;
              open: (book: BookDoc) => Promise<void>;
@@ -270,6 +271,83 @@ jobs:
                get #currentPage() {
                    const anim = this.#activeScrollAnim
                    return anim && !this.scrolled && this.size > 0
+          diff --git a/fixed-layout.js b/fixed-layout.js
+          index f5f4325..75c10af 100644
+          --- a/fixed-layout.js
+          +++ b/fixed-layout.js
+          @@ -1560,6 +1560,30 @@ export class FixedLayout extends HTMLElement {
+                   this.#spread()
+                   if (this.#scrollMode) this.#initScrollMode()
+               }
+          +    #pairParity = null
+          +    #pairBusy = false
+          +    get canTurnColumn() { return !this.#scrollMode && this.spread !== "none" && !this.#portrait }
+          +    async turnColumn(dir) {
+          +        if (this.#pairBusy || this.#scrollMode || this.#index < 0) return
+          +        const current = this.#spreads[this.#index]
+          +        if (!current) return
+          +        const step = () => dir > 0 ? this.next() : this.prev()
+          +        if (this.spread === "none" || this.#portrait || current.center) return step()
+          +        const first = this.rtl ? 'right' : 'left'
+          +        const second = this.rtl ? 'left' : 'right'
+          +        const pages = this.book.sections
+          +        const start = pages.indexOf(current[first] ?? current[second]) - (current[first] ? 0 : 1)
+          +        const target = start + dir
+          +        if (target < -1 || target >= pages.length) return
+          +        if (pages[target]?.pageSpread === 'center' || pages[target + 1]?.pageSpread === 'center')
+          +            return step()
+          +        this.#pairBusy = true
+          +        try {
+          +            this.#pairParity = target & 1
+          +            this.#preloadQueue.length = 0
+          +            await this.#respread(this.spread, pages[Math.max(0, target)])
+          +        } finally { this.#pairBusy = false }
+          +    }
+               #spread(mode) {
+                   const book = this.book
+                   const { rendition } = book
+          @@ -1569,6 +1593,18 @@ export class FixedLayout extends HTMLElement {
+           
+                   if (this.spread === 'none')
+                       this.#spreads = book.sections.map(section => ({ center: section }))
+          +        else if (this.#pairParity != null) {
+          +            const first = rtl ? 'right' : 'left'
+          +            const second = rtl ? 'left' : 'right'
+          +            this.#spreads = []
+          +            for (let i = 0; i < book.sections.length; i++) {
+          +                const page = book.sections[i]
+          +                if (page.pageSpread === 'center') this.#spreads.push({ center: page })
+          +                else if ((i & 1) === this.#pairParity) this.#spreads.push({ [first]: page })
+          +                else if (this.#spreads.at(-1)?.[first]) this.#spreads.at(-1)[second] = page
+          +                else this.#spreads.push({ [second]: page })
+          +            }
+          +        }
+                   else this.#spreads = book.sections.reduce((arr, section, i) => {
+                       const last = arr[arr.length - 1]
+                       const { pageSpread } = section
+          @@ -1602,10 +1638,11 @@ export class FixedLayout extends HTMLElement {
+                       return arr
+                   }, [{}])
+               }
+          -    #respread(spreadMode) {
+          +    #respread(spreadMode, target) {
+                   this.cancelPageTurn()
+                   if (this.#index === -1) return
+          -        const section = this.book.sections[this.index]
+          +        const section = target ?? this.book.sections[this.index]
+          +        if (!target) this.#pairParity = null
+                   this.#spread(spreadMode)
+                   const { index } = this.getSpreadOf(section)
+                   this.#index = -1
+          @@ -1620,7 +1657,7 @@ export class FixedLayout extends HTMLElement {
+                   this.#prerenderedSpreads.clear()
+                   this.#spreadAccessTime.clear()
+                   this.#overlayers.clear()
+          -        this.goToSpread(index, this.rtl ? 'right' : 'left', 'page')
+          +        return this.goToSpread(index, this.rtl ? 'right' : 'left', 'page')
+               }
+               // A section can find out as it loads that it is a spread of its own: a
+               // streamed comic measures a page when its image arrives, and a wide one
           PERSONAL_END
           cat > test.mjs <<'PERSONAL_END'
           import fs from 'node:fs'
