@@ -1,0 +1,301 @@
+name: Readest Personal Windows
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/personal.yml']
+permissions:
+  contents: read
+jobs:
+  portable:
+    if: github.repository == 'pukushima/readest'
+    runs-on: windows-latest
+    timeout-minutes: 110
+    env:
+      NEXT_PUBLIC_PORTABLE_APP: 'true'
+      NEXT_PUBLIC_APP_PLATFORM: tauri
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: readest/readest
+          ref: cefdc9eddc68f7d47cb32d0dd6df387fe5f6e2ca
+          persist-credentials: false
+      - shell: bash
+        run: |
+          git config --global core.longpaths true
+          git submodule update --init --recursive
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - name: Apply personal changes and test
+        shell: bash
+        run: |
+          cat > app.patch <<'PERSONAL_END'
+          diff --git a/apps/readest-app/src/app/reader/components/sidebar/TOCItem.tsx b/apps/readest-app/src/app/reader/components/sidebar/TOCItem.tsx
+          index 88f7171..facb2a7 100644
+          --- a/apps/readest-app/src/app/reader/components/sidebar/TOCItem.tsx
+          +++ b/apps/readest-app/src/app/reader/components/sidebar/TOCItem.tsx
+          @@ -97,8 +97,12 @@ const TOCItemView = React.memo<{
+             screenPage?: number;
+             onToggleExpand: (item: TOCItem) => void;
+             onItemClick: (item: TOCItem) => void;
+          -}>(({ id, isFocused, flatItem, itemSize, isActive, screenPage, onToggleExpand, onItemClick }) => {
+          -  const { item, depth } = flatItem;
+          +}>(({ id, bookKey, isFocused, flatItem, itemSize, isActive, screenPage, onToggleExpand, onItemClick }) => {
+          +  const { item: original, depth } = flatItem;
+          +  const storageKey = JSON.stringify(['toc-personal', bookKey.split('-')[0], original.href, original.label]);
+          +  const [, refresh] = React.useReducer((v: number) => v + 1, 0);
+          +  const [editing, setEditing] = React.useState('');
+          +  const item = { ...original, label: localStorage.getItem(storageKey) || original.label };
+             const expandable = !!item.subitems || !!flatItem.hasPages;
+           
+             const pageNumber =
+          @@ -164,7 +168,25 @@ const TOCItemView = React.memo<{
+                     {createExpanderIcon(flatItem.isExpanded || false)}
+                   </button>
+                 )}
+          -      <div className='ms-2 min-w-0 break-words'>{item.label}</div>
+          +      <div className='ms-2 min-w-0 break-words' title="右クリックで見出しを編集"
+          +        onContextMenu={e => { e.preventDefault(); e.stopPropagation(); setEditing(storageKey); }}>
+          +        {editing === storageKey ? <input autoFocus className="input input-sm w-full"
+          +          defaultValue={item.label} onClick={e => e.stopPropagation()}
+          +          onBlur={() => setEditing('')}
+          +          onKeyDown={e => {
+          +            e.stopPropagation();
+          +            if (e.nativeEvent.isComposing) return;
+          +            if (e.key === 'Escape') setEditing('');
+          +            if (e.key === 'Enter') {
+          +              e.preventDefault();
+          +              const value = e.currentTarget.value.trim();
+          +              if (value) localStorage.setItem(storageKey, value);
+          +              else localStorage.removeItem(storageKey);
+          +              setEditing('');
+          +              refresh();
+          +            }
+          +          }} /> : item.label}
+          +      </div>
+                 {pageNumber !== null && (
+                   <div
+                     aria-hidden='true'
+          diff --git a/apps/readest-app/src/app/reader/components/tts/TTSPlayerSheet.tsx b/apps/readest-app/src/app/reader/components/tts/TTSPlayerSheet.tsx
+          index d96c61d..19209bb 100644
+          --- a/apps/readest-app/src/app/reader/components/tts/TTSPlayerSheet.tsx
+          +++ b/apps/readest-app/src/app/reader/components/tts/TTSPlayerSheet.tsx
+          @@ -809,6 +809,7 @@ const TTSPlayerSheet = ({
+                 {view === 'speed' && (
+                   <div className='flex w-full flex-col items-center pb-4 pt-2'>
+                     <SpeedRuler rate={rate} onSelect={handleSelectRate} />
+          +          <button type="button" className="btn btn-sm" onClick={() => handleSelectRate(1)}>1.0×</button>
+                   </div>
+                 )}
+                 {view === 'voice' && (
+          diff --git a/apps/readest-app/src/app/reader/hooks/useBookShortcuts.ts b/apps/readest-app/src/app/reader/hooks/useBookShortcuts.ts
+          index 71b5a66..3affa77 100644
+          --- a/apps/readest-app/src/app/reader/hooks/useBookShortcuts.ts
+          +++ b/apps/readest-app/src/app/reader/hooks/useBookShortcuts.ts
+          @@ -276,12 +276,30 @@ const useBookShortcuts = ({ sideBarBookKey, bookKeys }: UseBookShortcutsProps) =
+               viewPagination(getView(sideBarBookKey), viewSettings, 'right', 'section');
+             };
+           
+          -  const goPrev = () => {
+          +  const goPrev = (event?: KeyboardEvent | MessageEvent) => {
+          +    const key = event instanceof MessageEvent ? event.data : event;
+          +    const renderer = getView(sideBarBookKey)?.renderer;
+          +    const config = getViewSettings(sideBarBookKey ?? '');
+          +    if (key?.shiftKey && key.key === 'ArrowLeft' && renderer?.turnColumn &&
+          +        renderer.columnCount === 2 && !renderer.scrolled && !config?.paragraphMode?.enabled) {
+          +      const right = key.key === 'ArrowRight';
+          +      void renderer.turnColumn(right !== !!config?.rtl ? 1 : -1);
+          +      return true;
+          +    }
+               if (moveReadingRuler('up')) return;
+               getView(sideBarBookKey)?.prev(distance);
+             };
+           
+          -  const goNext = () => {
+          +  const goNext = (event?: KeyboardEvent | MessageEvent) => {
+          +    const key = event instanceof MessageEvent ? event.data : event;
+          +    const renderer = getView(sideBarBookKey)?.renderer;
+          +    const config = getViewSettings(sideBarBookKey ?? '');
+          +    if (key?.shiftKey && key.key === 'ArrowRight' && renderer?.turnColumn &&
+          +        renderer.columnCount === 2 && !renderer.scrolled && !config?.paragraphMode?.enabled) {
+          +      const right = key.key === 'ArrowRight';
+          +      void renderer.turnColumn(right !== !!config?.rtl ? 1 : -1);
+          +      return true;
+          +    }
+               if (moveReadingRuler('down')) return;
+               getView(sideBarBookKey)?.next(distance);
+             };
+          diff --git a/apps/readest-app/src/app/reader/hooks/usePagination.ts b/apps/readest-app/src/app/reader/hooks/usePagination.ts
+          index 45ee5d5..e6222ec 100644
+          --- a/apps/readest-app/src/app/reader/hooks/usePagination.ts
+          +++ b/apps/readest-app/src/app/reader/hooks/usePagination.ts
+          @@ -440,6 +440,12 @@ export const usePagination = (
+                     const { deltaX } = msg.data;
+                     const reverse = !panning && useSettingsStore.getState().settings.reverseWheelPaging;
+                     const deltaY = reverse ? -msg.data.deltaY : msg.data.deltaY;
+          +          const renderer = viewRef.current?.renderer;
+          +          if (msg.data.shiftKey && renderer?.turnColumn && renderer.columnCount === 2) {
+          +            const delta = deltaY || (reverse ? -deltaX : deltaX);
+          +            if (delta) void renderer.turnColumn(delta > 0 ? 1 : -1);
+          +            return;
+          +          }
+                     if (deltaY > 0) {
+                       viewPagination(viewRef.current, viewSettings, 'down');
+                     } else if (deltaY < 0) {
+          diff --git a/apps/readest-app/src/app/reader/utils/iframeEventHandlers.ts b/apps/readest-app/src/app/reader/utils/iframeEventHandlers.ts
+          index 5fa634a..cc614f8 100644
+          --- a/apps/readest-app/src/app/reader/utils/iframeEventHandlers.ts
+          +++ b/apps/readest-app/src/app/reader/utils/iframeEventHandlers.ts
+          @@ -1,4 +1,5 @@
+           import { DOUBLE_CLICK_INTERVAL_THRESHOLD_MS, LONG_HOLD_THRESHOLD } from '@/services/constants';
+          +import { useReaderStore } from '@/store/readerStore';
+           import { eventDispatcher } from '@/utils/event';
+           import type { ImageViewerGesture, ViewSettings } from '@/types/book';
+           import { findGlossWord } from '@/app/reader/utils/wordlensRuby';
+          @@ -633,6 +634,26 @@ export const handleClick = (
+           ) => {
+             const now = Date.now();
+             if (consumeSuppressedDomClick(bookKey, event, now)) return;
+          +  if (event.altKey && event.button === 0 && !isFixedLayout && !event.defaultPrevented) {
+          +    const el = event.target as HTMLElement | null;
+          +    const doc = el?.ownerDocument;
+          +    if (doc && !el?.closest?.('a,button,input,textarea,select,[contenteditable]')) {
+          +      const caret = (doc as Document & { caretRangeFromPoint?: (x:number,y:number)=>Range|null })
+          +        .caretRangeFromPoint?.(event.clientX, event.clientY);
+          +      const node = caret?.startContainer;
+          +      if (caret && node?.nodeType === 3 && node.textContent?.length) {
+          +        const pos = Math.min(caret.startOffset, node.textContent.length - 1);
+          +        caret.setStart(node, pos);
+          +        caret.setEnd(node, pos + 1);
+          +        const index = useReaderStore.getState().getView(bookKey)?.renderer.getContents()
+          +          .find(c => c.doc === doc)?.index;
+          +        event.preventDefault();
+          +        event.stopPropagation();
+          +        eventDispatcher.dispatch('tts-speak', { bookKey, range: caret, index });
+          +        return;
+          +      }
+          +    }
+          +  }
+             // A tap the book's own script handled (it cancelled the click; Foliate
+             // cancels only link clicks), or one on a form control or its label in the
+             // book, belongs to the book, e.g. a Go diagram's replay controls (#7769).
+          diff --git a/apps/readest-app/src/types/view.ts b/apps/readest-app/src/types/view.ts
+          index f664540..0bc9cc9 100644
+          --- a/apps/readest-app/src/types/view.ts
+          +++ b/apps/readest-app/src/types/view.ts
+          @@ -48,6 +48,7 @@ export interface Renderer extends HTMLElement {
+               foreground: string;
+               keepImages: boolean;
+             };
+          +  turnColumn?: (dir: -1 | 1) => Promise<void>;
+             columnCount?: number;
+             open: (book: BookDoc) => Promise<void>;
+             setAttribute: (name: string, value: string | number) => void;
+          PERSONAL_END
+          cat > engine.patch <<'PERSONAL_END'
+          diff --git a/paginator.js b/paginator.js
+          index f89b637..8e00292 100644
+          --- a/paginator.js
+          +++ b/paginator.js
+          @@ -4731,7 +4731,9 @@ export class Paginator extends HTMLElement {
+                       this.#header.style.visibility = page > 0 ? 'visible' : 'hidden'
+                       // page is in spread units, textPages is in column units
+                       const localPage = page - pagesBeforePrimary
+          -            const localColumn = localPage * this.columnCount - primaryView.leadPages
+          +            const localColumn = this.columnCount === 2 && this.size
+          +                ? Math.round((this.#renderedStart - this.#getViewOffset(index)) * 2 / this.size) - primaryView.leadPages
+          +                : localPage * this.columnCount - primaryView.leadPages
+                       detail.fraction = textPages > 0 ? Math.max(0, Math.min(1, localColumn / textPages)) : 0
+                       detail.size = textPages > 0 ? this.columnCount / textPages : 1
+                       if (reason === 'container-scroll' && localPage === 0) return
+          @@ -5179,6 +5181,29 @@ export class Paginator extends HTMLElement {
+                   if (this.#locked) return
+                   if (this.#canGoToIndex(index)) return this.#goTo({ index })
+               }
+          +    // Readest Personal: use absolute column indices to avoid rounding a half turn.
+          +    async turnColumn(dir) {
+          +        if (this.scrolled || this.columnCount !== 2 || !this.size ||
+          +            this.#locked || this.#stabilizing || this.#primaryView?.rendered === false) return
+          +        if (this.#fillPromise) await this.#fillPromise
+          +        if (this.#locked || !this.size || this.scrolled || this.columnCount !== 2) return
+          +        const start = Math.abs(this.#activeScrollAnim?.targetOffset ?? this.#renderedStart)
+          +        const current = Math.round(start * 2 / this.size)
+          +        const target = current + dir
+          +        const last = Math.max(0, Math.round(this.#renderedViewSize * 2 / this.size) - 2)
+          +        if (target < 0 || target > last) {
+          +            const views = this.#sortedViews
+          +            const edge = dir < 0 ? views[0] : views[views.length - 1]
+          +            if (!edge || this.#adjacentIndex(dir, edge[0]) == null) return
+          +            return this.#turnPage(dir)
+          +        }
+          +        this.#locked = true
+          +        try {
+          +            await this.#scrollToPage(target / 2, 'page', false)
+          +        } finally {
+          +            this.#locked = false
+          +        }
+          +    }
+               #scrollPrev(distance) {
+                   if (this.#views.size === 0) return true
+                   if (this.scrolled) {
+          @@ -5186,7 +5211,7 @@ export class Paginator extends HTMLElement {
+                           Math.max(0, this.#renderedStart - (distance ?? this.size)), null, true)
+                       return !this.atStart
+                   }
+          -        const page = this.#currentPage - 1
+          +        const page = Math.max(this.#turnOrigin === 0 ? -1 : 0, this.#turnOrigin - 1)
+                   // Out of range — stop at the book's start, or skip animation and go
+                   // straight to the previous section
+                   if (page < 0) return this.#adjacentIndex(-1,
+          @@ -5203,7 +5228,7 @@ export class Paginator extends HTMLElement {
+                   // A section still loading shows one blank page: turning on from it
+                   // would skip all its pages. Stay until it renders.
+                   if (this.#primaryView?.rendered === false) return false
+          -        const page = this.#currentPage + 1
+          +        const page = this.#turnOrigin % 1 ? Math.min(this.#renderedPages - 1, this.#turnOrigin + 1) : this.#turnOrigin + 1
+                   const pages = this.#renderedPages
+                   // Out of range — stop at the book's end, or skip animation and go
+                   // straight to the next section
+          @@ -5214,6 +5239,11 @@ export class Paginator extends HTMLElement {
+               }
+               // The page a push turn in flight is going to, so a turn started meanwhile
+               // continues from there rather than from where the first one began.
+          +    get #turnOrigin() {
+          +        if (this.columnCount !== 2 || !this.size) return this.#currentPage
+          +        const offset = Math.abs(this.#activeScrollAnim?.targetOffset ?? this.#renderedStart)
+          +        return Math.round(offset * 2 / this.size) / 2
+          +    }
+               get #currentPage() {
+                   const anim = this.#activeScrollAnim
+                   return anim && !this.scrolled && this.size > 0
+          PERSONAL_END
+          cat > test.mjs <<'PERSONAL_END'
+          import fs from 'node:fs'
+          import assert from 'node:assert/strict'
+          const source=fs.readFileSync('packages/foliate-js/paginator.js','utf8')
+          const method=source.slice(source.indexOf('    async turnColumn('),source.indexOf('    #scrollPrev(distance)'))
+          const Reader=Function('return class {size=900;columnCount=2; #locked=false; #stabilizing=false; #primaryView; #fillPromise; #activeScrollAnim; #renderedStart=0; #renderedViewSize=2700; #sortedViews=[[0]]; #adjacentIndex(){} #turnPage(){throw Error()} #scrollToPage(n){this.#renderedStart=n*this.size} get position(){return this.#renderedStart} '+method+'}')()
+          const r=new Reader()
+          for(const [dir,pos] of [[-1,0],[1,450],[1,900],[1,1350],[1,1800],[1,1800],[-1,1350],[-1,900],[-1,450],[-1,0]]){await r.turnColumn(dir);assert.equal(r.position,pos)}
+          r.scrolled=true; await r.turnColumn(1);assert.equal(r.position,0)
+          r.scrolled=false;r.columnCount=1;await r.turnColumn(1);assert.equal(r.position,0)
+          console.log('12 checks passed')
+          PERSONAL_END
+          git apply app.patch
+          git -C packages/foliate-js apply ../../engine.patch
+          node test.mjs
+      - run: pnpm install --frozen-lockfile --prefer-offline
+      - run: pnpm --filter @readest/readest-app setup-vendors
+      - name: Compile portable executable
+        shell: bash
+        run: |
+          pnpm tauri build --target x86_64-pc-windows-msvc --no-bundle --config '{"identifier":"local.readest.personal","build":{"beforeBuildCommand":"pnpm build"}}'
+          cp target/x86_64-pc-windows-msvc/release/readest.exe ReadestPersonal.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ReadestPersonal-Windows-x64
+          path: ReadestPersonal.exe
+          if-no-files-found: error
+          retention-days: 7
