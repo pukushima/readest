@@ -286,6 +286,7 @@ jobs:
           git apply app.patch
           git -C packages/foliate-js apply ../../engine.patch
           node test.mjs
+          sed -i 's@npx postcss@node ./node_modules/postcss-cli/index.js@g' apps/readest-app/package.json
       - run: pnpm install --frozen-lockfile --prefer-offline
       - run: pnpm --filter @readest/readest-app setup-vendors
       - name: Compile portable executable
